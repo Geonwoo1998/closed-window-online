@@ -189,10 +189,22 @@ function renderDrawPop() {
   </div></div>`;
   hydrateImages(el);
 }
+let painted = null; let painting = false; let paintTimer = null; let lastTyped = 0;
+function paint(html) {
+  if (html === painted) return;
+  const f = document.activeElement;
+  const keep = f && f.tagName === 'INPUT' && f.id && html.includes(`id="${f.id}"`) ? f : null;
+  if (keep && Date.now() - lastTyped < 2500) { clearTimeout(paintTimer); paintTimer = setTimeout(render, 2600); return; }
+  const was = keep && { id: keep.id, value: keep.value, a: keep.selectionStart, b: keep.selectionEnd };
+  painting = true;
+  $app.innerHTML = html; painted = html;
+  if (was) { const n = document.getElementById(was.id); n.value = was.value; n.focus({ preventScroll: true }); n.setSelectionRange(was.a, was.b); }
+  painting = false;
+}
 function render() {
   const v = ui.view;
   if (!ui.code) return renderTitle();
-  if (!v) { $app.innerHTML = `<div class="boot">방에 연결하는 중…</div>`; return; }
+  if (!v) return paint(`<div class="boot">방에 연결하는 중…</div>`);
   if (!v.member) return renderOutsider();
   if (v.phase === 'lobby') return renderLobby();
   if (v.phase === 'pick') return renderPick();
@@ -205,7 +217,7 @@ function nickBar() {
 
 function renderTitle() {
   ui.gameBuilt = false;
-  $app.innerHTML = `
+  paint(`
   <div class="title-screen">
     ${nickBar()}
     <div class="title-center">
@@ -226,12 +238,12 @@ function renderTitle() {
       </div>` : `<p class="hint">세션을 고르세요. 지금은 0번 서울 세션만 열려 있습니다.</p>`}
       <p class="hint small">5명이 함께합니다. 목소리는 디스코드로 나눕니다(채팅과 밀담은 다음 단계).</p>
     </div>
-  </div>`;
+  </div>`);
 }
 
 function renderOutsider() {
   const v = ui.view;
-  $app.innerHTML = `<div class="title-screen">${nickBar()}<div class="title-center">
+  paint(`<div class="title-screen">${nickBar()}<div class="title-center">
     <h1 class="logo small">Closed Window</h1>
     <div class="room-box">
       <div class="code-big">${esc(v.code)}</div>
@@ -240,7 +252,7 @@ function renderOutsider() {
         : `<p>이미 게임이 시작된 방입니다. 처음 들어올 때 받은 다시 들어오기 코드를 넣어 주세요.</p>
            <div class="join-row"><input id="rj-key" maxlength="8" placeholder="다시 들어오기 코드"><button data-act="rejoin-here">다시 들어가기</button></div>`}
       <button class="link" data-act="home">처음 화면으로</button>
-    </div></div></div>`;
+    </div></div></div>`);
 }
 
 function renderLobby() {
@@ -252,7 +264,7 @@ function renderLobby() {
     slots.push(p ? `<li class="slot ${p.connected ? '' : 'off'}"><span class="num">${i + 1}</span><span class="pn">${esc(p.nick)}</span>${p.isHost ? '<span class="crown" title="방장">방장</span>' : ''}${p.bot ? '<span class="you" title="규칙대로 움직이는 AI">AI</span>' : ''}${p.pid === v.you ? '<span class="you">나</span>' : ''}</li>`
       : `<li class="slot empty"><span class="num">${i + 1}</span><span class="pn">기다리는 중…</span></li>`);
   }
-  $app.innerHTML = `
+  paint(`
   <div class="lobby" style="--bg:url('${esc(PUB.board.normal)}')">
     ${nickBar()}
     <div class="lobby-main">
@@ -276,7 +288,7 @@ function renderLobby() {
         <ul class="cast">${PUB.characters.map((c) => `<li><img src="${esc(c.portrait)}" alt=""><b>${esc(c.name)}</b> ${c.age ? c.age + '세 · ' : ''}${esc(c.job)}</li>`).join('')}</ul>
       </section>
     </div>
-  </div>`;
+  </div>`);
 }
 
 function renderPick() {
@@ -284,7 +296,7 @@ function renderPick() {
   const v = ui.view; const me = v.me;
   const takenBy = Object.fromEntries(v.players.filter((p) => p.charId).map((p) => [p.charId, p]));
   const waiting = v.players.filter((p) => !p.charId).length;
-  $app.innerHTML = `
+  paint(`
   <div class="pick-screen">
     ${nickBar()}
     <h2>인물을 고르세요</h2>
@@ -308,9 +320,10 @@ function renderPick() {
       <span class="count">확정 ${5 - waiting}/5</span>
     </div>
     ${isHost() ? `<button class="primary big corner" data-act="startGame">시작하기${waiting ? ` (남은 ${waiting}명은 무작위)` : ''}</button>` : ''}
-  </div>`;
+  </div>`);
 }
 function buildGame() {
+  painted = null;
   $app.innerHTML = `
   <div class="game">
     <header id="g-top"></header>
@@ -804,15 +817,18 @@ document.addEventListener('click', async (ev) => {
   }
 });
 document.addEventListener('input', (ev) => {
+  lastTyped = Date.now();
   const g = ev.target.closest && ev.target.closest('[data-guess]');
   if (g) ui.guesses[g.dataset.guess] = g.value;
 });
-document.addEventListener('change', (ev) => {
-  if (ev.target.id === 'nick') {
-    const n = ev.target.value.trim(); localStorage.setItem('cw-nick', n);
-    if (ui.view?.member && ui.view.phase === 'lobby' && n) act({ type: 'setNick', nick: n });
-  }
-});
+function saveNick(ev) {
+  if (ev.target.id !== 'nick' || painting) return;
+  const n = ev.target.value.trim(); if (n === getNick()) return;
+  localStorage.setItem('cw-nick', n);
+  if (ui.view?.member && ui.view.phase === 'lobby' && n) act({ type: 'setNick', nick: n });
+}
+document.addEventListener('change', saveNick);
+document.addEventListener('focusout', saveNick);
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && ui.drawPop) { closeDrawPop(); return; }
   if (ev.key === 'Escape' && (ui.rulebook || ui.card || ui.player || ui.epilogue || ui.spotPick)) { ui.rulebook = false; ui.card = null; ui.player = null; ui.epilogue = false; ui.spotPick = null; renderModal(); }
