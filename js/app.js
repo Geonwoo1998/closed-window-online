@@ -1,14 +1,13 @@
 import { CONFIG } from './config.js';
 
-const PUB = await fetch('data/public.json').then((r) => r.json());
+const PUB = await fetch('data/public.json?v=18d').then((r) => r.json());
 const CHAR = Object.fromEntries(PUB.characters.map((c) => [c.id, c]));
-const SPACE = Object.fromEntries(PUB.spaces.map((s) => [s.id, s]));
+let SPACE = {};
 const spotName = (sp, spot) => (SPACE[sp]?.spots || []).find((x) => x.id === spot)?.name || '';
 const placeName = (sp, spot) => `${SPACE[sp]?.name || sp}${spot ? ' · ' + spotName(sp, spot) : ''}`;
 
 const { createSupabaseTransport } = await import('./transport-supabase.js');
 const T = createSupabaseTransport(CONFIG);
-// AI 자리는 시험용이라 주소에 ?ai 를 붙였을 때만 채울 수 있다.
 const AI_SEATS = new URLSearchParams(location.search).has('ai');
 await T.init();
 
@@ -29,6 +28,7 @@ const ui = {
   pendingRefs: new Set(),
   gameBuilt: false,
 };
+
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const now = () => Date.now() + ui.offset;
 function toast(msg) {
@@ -90,6 +90,7 @@ async function act(action, okMsg) {
     return true;
   } catch (e) { toast(e.message); return false; }
 }
+
 const imgCache = new Map();
 async function cardImg(cardId) {
   if (imgCache.has(cardId)) return imgCache.get(cardId);
@@ -103,6 +104,7 @@ function hydrateImages(root = document) {
     if (url) img.src = url; else img.classList.add('noimg');
   });
 }
+
 function codeFromHash() { const m = location.hash.match(/^#\/r\/([A-Z0-9]{6})$/i); return m ? m[1].toUpperCase() : null; }
 function goRoom(code) {
   ui.code = code; location.hash = `#/r/${code}`;
@@ -116,11 +118,13 @@ function leaveToTitle() {
   ui.code = null; ui.view = null; ui.gameBuilt = false; ui.drawPop = null; ui.pendingRefs.clear(); ui.bannerQ = []; ui.banner = null; history.replaceState(null, '', location.pathname); render();
 }
 window.addEventListener('hashchange', () => { const c = codeFromHash(); if (c && c !== ui.code) goRoom(c); if (!c && ui.code) leaveToTitle(); });
+
 let autoRejoinTried = false;
 function onView(v) {
   ui.offset = v.serverNow - Date.now();
   const prev = ui.view;
   ui.view = v;
+  SPACE = v.board?.places || {};
   if (v.me?.rejoinKey) localStorage.setItem('cw-rejoin-' + v.code, v.me.rejoinKey);
   if (!v.member && !autoRejoinTried) {
     autoRejoinTried = true;
@@ -139,9 +143,7 @@ function onView(v) {
   if (prev?.me && v.me && prev.round && v.round) {
     const had = new Set(prev.me.deck.map((e) => e.ref));
     const fresh = v.me.deck.filter((e) => !had.has(e.ref)).map((e) => ({ ref: e.ref, card: e.card, label: e.link ? '연결 카드' : placeName(e.space, e.spot) }));
-    const mg = v.macguffin.track.slice(prev.macguffin.track.length).filter((m) => m.byPid === v.you)
-      .map((m) => ({ ref: null, card: m.card, label: `${placeName(m.space, m.spot)} · 맥거핀(모두에게 공개)` }));
-    if (fresh.length || mg.length) openDrawPop(fresh.concat(mg));
+    if (fresh.length) openDrawPop(fresh);
   }
   if (prev && prev.phase !== 'discussion' && v.phase === 'discussion') showBanner('토론 시간', v.round >= v.rounds ? '마지막 라운드 · 20분' : '10분');
   if (prev && prev.phase !== 'vote' && v.phase === 'vote') showBanner('최종 투표', '범인이라고 생각하는 사람에게 한 표');
@@ -181,7 +183,7 @@ function renderDrawPop() {
   if (!d) { el.innerHTML = ''; return; }
   el.innerHTML = `<div class="drawpop-bg"><div class="drawpop">
     <button class="x" data-act="drawPopClose" title="손패에 넣기">✕</button>
-    <div class="dp-head">가져온 카드</div>
+    <div class="dp-head">${ui.view.phase === 'discussion' ? '받은 카드' : '가져온 카드'}</div>
     <div class="dp-cards">${d.items.map((it) => `<div class="dp-card"><img data-card="${esc(it.card.id)}" alt="">
       <div class="dp-label">${esc(it.label)}</div><div class="dp-text">${esc(it.card.text)}</div></div>`).join('')}</div>
     <div class="dp-foot"><span class="hint small"><span data-popleft></span> 뒤 손패로 들어갑니다</span>
@@ -189,6 +191,7 @@ function renderDrawPop() {
   </div></div>`;
   hydrateImages(el);
 }
+
 let painted = null; let painting = false; let paintTimer = null; let lastTyped = 0;
 function paint(html) {
   if (html === painted) return;
@@ -322,13 +325,14 @@ function renderPick() {
     ${isHost() ? `<button class="primary big corner" data-act="startGame">시작하기${waiting ? ` (남은 ${waiting}명은 무작위)` : ''}</button>` : ''}
   </div>`);
 }
+
 function buildGame() {
   painted = null;
   $app.innerHTML = `
   <div class="game">
     <header id="g-top"></header>
     <aside id="g-left"><div id="g-players"></div><div class="log-wrap"><h4>공개 기록</h4><div id="g-log"></div></div></aside>
-    <main id="g-center"><div id="g-board"></div><div id="g-turn"></div><div id="g-track"></div></main>
+    <main id="g-center"><div id="g-board"></div><div id="g-turn"></div></main>
     <aside id="g-right">
       <div id="g-profile"></div>
       <div id="g-relations"></div>
@@ -350,7 +354,7 @@ function buildGame() {
 
 function renderGame() {
   if (!ui.gameBuilt || !document.getElementById('g-top')) buildGame();
-  renderTop(); renderPlayers(); renderLog(); renderBoard(); renderTurn(); renderTrack(); renderProfile(); renderShown(); renderHand(); renderModal(); renderBanner(); renderDrawPop();
+  renderTop(); renderPlayers(); renderLog(); renderBoard(); renderTurn(); renderProfile(); renderShown(); renderHand(); renderModal(); renderBanner(); renderDrawPop();
   const memo = document.getElementById('memo');
   if (memo && document.activeElement !== memo && memo.value !== (ui.view.me.memo || '')) memo.value = ui.view.me.memo || '';
   hydrateImages();
@@ -411,41 +415,49 @@ function renderBoard() {
   const v = ui.view;
   const myTurn = v.phase === 'draw' && v.turn?.currentPid === v.you;
   const selSp = slotPlace(v.me.mySelection)?.sp;
-  const img = v.board.archiveOpen ? PUB.board.archiveOpen : PUB.board.normal;
   document.getElementById('g-board').innerHTML = `
     <div class="board" style="aspect-ratio:${PUB.board.aspect}">
-      <img src="${esc(img)}" alt="보드">
+      <img src="${esc(PUB.board.normal)}" alt="보드">
       ${v.board.spaces.map((s) => {
-        const h = PUB.hotspots[s.id];
-        if (!h || ((s.id === 'G' || s.id === 'Q') && !s.open)) return '';
+        const h = s.box;
+        if (!h) return '';
         const cls = [!s.open ? 'closed' : '', s.selectableForMe ? 'can' : '', selSp === s.id ? 'sel' : '', s.lockedForMe ? 'locked' : '', s.remaining === 0 ? 'empty' : ''].join(' ');
         return `<button class="spot ${cls}" style="left:${h.x}%;top:${h.y}%;width:${h.w}%;height:${h.h}%" data-act="spot" data-id="${s.id}" ${myTurn && s.selectableForMe ? '' : 'tabindex="-1"'}>
-          <span class="sname">${esc(s.id)} · ${esc(s.name)}</span>
-          <span class="scount">${s.open ? `남은 ${s.remaining}장` : esc(SPACE[s.id].openNote || '닫힘')}</span>
+          ${s.art ? `<img class="art" data-card="${esc(s.art)}" alt="">` : ''}<span class="sname">${esc(s.name)}</span>
+          <span class="scount">${s.open ? `남은 ${s.remaining}장` : '1라운드부터'}</span>
           ${s.lockedForMe ? '<span class="lock" title="이 공간에는 내 금지 카드만 남았습니다">🔒</span>' : ''}
           ${s.spotsLeft != null && s.remaining ? `<span class="sroom${s.spotsLeft ? '' : ' full'}">${s.spotsLeft ? `이번 라운드 빈 장소 ${s.spotsLeft}곳` : '이번 라운드 모두 조사됨'}</span>` : ''}
         </button>`;
       }).join('')}
     </div>`;
+  hydrateImages(document.getElementById('g-board'));
 }
 
+function extraBtn(v) {
+  const t = v.turn, me = v.me; if (!t || t.extra) return '';
+  const who = (t.asked || []).map(nameOf).join(', ');
+  const btn = t.asked?.includes(v.you) ? '<span class="ok small">추가 조사를 신청했습니다</span>'
+    : me.tokensLeft >= 1 && !me.tokenUsedThisRound ? `<button class="${ui.confirmAct === 'tokenDraw' ? 'danger' : ''}" data-act="tokenDraw">${ui.confirmAct === 'tokenDraw' ? '한 번 더 누르면 토큰 1개 사용' : '토큰 1개로 한 장 더'}</button>` : '';
+  return `<span class="extra">${btn}${who ? ` <span class="small hint">추가 조사: ${esc(who)}</span>` : ''}</span>`;
+}
 function renderTurn() {
   const v = ui.view; const el = document.getElementById('g-turn');
   if (v.phase === 'draw' && v.turn && !v.turn.currentPid && v.turn.wrapUntil) {
-    el.innerHTML = `<div class="turnbar"><b>이번 라운드 힌트 획득 끝</b> 가져온 카드를 확인하세요. 곧 토론 시간입니다 <span class="timer" data-deadline="${v.turn.wrapUntil}"></span></div>`;
+    const more = !v.turn.extra && v.turn.asked?.length;
+    el.innerHTML = `<div class="turnbar"><b>${v.turn.extra ? '추가 조사 끝' : '이번 라운드 힌트 획득 끝'}</b> 가져온 카드를 확인하세요. ${more ? '곧 추가 조사를 시작합니다' : '곧 토론 시간입니다'} <span class="timer" data-deadline="${v.turn.wrapUntil}"></span>${extraBtn(v)}</div>`;
   } else if (v.phase === 'draw' && v.turn) {
     const mine = v.turn.currentPid === v.you;
     const sel = slotPlace(v.me.mySelection);
     const forced = v.turn.forcedH?.includes(v.you) && mine;
     const waiting = v.turn.startsAt && now() < v.turn.startsAt;
     el.innerHTML = mine
-      ? `<div class="turnbar mine"><b>${esc(turnName(v.you))} 힌트 획득</b> ${waiting ? '<span class="hint small">곧 시작합니다</span>' : ''} ${forced ? '<span class="badge">이번엔 대조실 카드를 뽑아야 합니다</span>' : ''}
+      ? `<div class="turnbar mine"><b>${esc(turnName(v.you))} ${v.turn.extra ? '추가 조사' : '힌트 획득'}</b> ${waiting ? '<span class="hint small">곧 시작합니다</span>' : ''} ${forced ? '<span class="badge">' + esc(v.turn.forcedNote || '') + '</span>' : ''}
           <span>${sel ? `고른 카드: <b>${esc(placeName(sel.sp, sel.spot))}</b> ${sel.i + 1}번째 뒷면` : '보드에서 빛나는 공간을 눌러 장소와 카드 뒷면을 고르세요'}</span>
           ${v.turn.picksLeft > 1 ? `<span class="badge">이번 차례에 ${v.turn.picksLeft}장 더</span>` : ''}
           <button class="primary" data-act="confirm" ${sel && !waiting ? '' : 'disabled'}>확정하고 가져오기</button>
-          <span class="timer" data-deadline="${v.turn.deadline}"></span></div>`
-      : `<div class="turnbar"><b>${esc(turnName(v.turn.currentPid))} 힌트 획득</b> ${waiting ? '곧 시작' : '고르는 중'} <span class="timer" data-deadline="${v.turn.deadline}"></span>
-          <span class="hint small">시간이 다 되면 자동으로 골라집니다.</span></div>`;
+          <span class="timer" data-deadline="${v.turn.deadline}"></span>${extraBtn(v)}</div>`
+      : `<div class="turnbar"><b>${esc(turnName(v.turn.currentPid))} ${v.turn.extra ? '추가 조사' : '힌트 획득'}</b> ${waiting ? '곧 시작' : '고르는 중'} <span class="timer" data-deadline="${v.turn.deadline}"></span>
+          <span class="hint small">시간이 다 되면 자동으로 골라집니다.</span>${extraBtn(v)}</div>`;
   } else if (v.phase === 'vote') {
     const me = v.me; const killer = !!me.isKiller;
     const vkey = JSON.stringify([v.code, v.vote.stage, v.vote.candidates, ui.voteSel, me.vote, killer]);
@@ -492,16 +504,11 @@ function renderTurn() {
         : '<button class="link" data-act="leave">방 나가기</button><span class="hint small">방장이 방을 없애거나, 1시간 뒤 저절로 지워집니다.</span>'}</div>`;
   } else if (v.phase === 'discussion') {
     el.innerHTML = `<div class="turnbar"><b>토론 시간</b> <span class="timer" data-deadline="${v.discussionEnds}"></span>
-      <span class="hint small">토큰은 지금 쓸 수 있습니다(라운드마다 한 번). 모두 '준비 완료'를 누르면 바로 다음 라운드로 갑니다.</span></div>`;
+      <span class="hint small">토큰은 지금 쓸 수 있습니다(라운드마다 한 번). 내 카드를 누르면 건네기, 맞바꾸기, 함께 써 보기를 할 수 있습니다. 모두 '준비 완료'를 누르면 바로 다음 라운드로 갑니다.</span>
+      ${(v.me.offersIn || []).map((o) => `<div class="offer"><span><b>${esc(nameOf(o.fromPid))}</b>이(가) 카드를 맞바꾸자고 합니다: ${esc(o.label)}</span>
+        <button class="primary" data-act="swapPick" data-id="${o.id}">내놓을 카드 고르기</button><button data-act="swapNo" data-id="${o.id}">거절</button></div>`).join('')}
+      ${v.me.offerOut ? `<div class="offer"><span>${esc(nameOf(v.me.offerOut.toPid))}의 답을 기다리는 중입니다(맞바꾸기).</span><button data-act="swapCancel">제안 거두기</button></div>` : ''}</div>`;
   } else el.innerHTML = '';
-}
-
-function renderTrack() {
-  const v = ui.view; const m = v.macguffin;
-  if (!v.round) { document.getElementById('g-track').innerHTML = ''; return; }
-  document.getElementById('g-track').innerHTML = `<div class="track"><b>맥거핀 트랙</b>
-    ${[0, 1, 2, 3, 4].map((i) => { const t = m.track[i]; return t ? `<button class="tslot on" data-act="pubcard" data-src="track" data-i="${i}" title="${esc(t.card.text)}">${i + 1}</button>` : `<span class="tslot">${i + 1}</span>`; }).join('')}
-    ${m.ending ? `<button class="tslot end" data-act="pubcard" data-src="ending">결말</button>` : ''}</div>`;
 }
 
 function renderProfile() {
@@ -512,7 +519,7 @@ function renderProfile() {
       <div><b class="pname">${esc(c.name)}</b><div class="small">${c.age ? c.age + '세 · ' : ''}${esc(c.job)}</div>
       <div class="small lead">${esc(book?.lead || '')}</div>
       <button data-act="rulebook">규칙서와 내 책 다시 보기</button></div></div>
-    ${me.forbidden ? `<div class="forbidden"><span class="rb"></span> 내 금지 카드: ${esc(placeName(me.forbidden.space, me.forbidden.spot))}. 내 화면에서만 빨간 뒷면으로 보이고, 가져올 수 없습니다.</div>` : ''}`;
+    ${me.forbidden ? `<div class="forbidden"><span class="rb"></span> 내 금지 카드${me.forbidden.space ? `: ${esc(placeName(me.forbidden.space, me.forbidden.spot))}` : ' 한 장이 있습니다'}. 내 화면에서만 빨간 뒷면으로 보이고, 가져올 수 없습니다.</div>` : ''}`;
   const rel = book?.sections.find((s) => s.title.startsWith('다른 네 사람'));
   document.getElementById('g-relations').innerHTML = rel ? `<h4>다른 네 사람</h4><div class="rel">${md(rel.body)}</div>` : '';
 }
@@ -520,7 +527,7 @@ function renderProfile() {
 function renderShown() {
   const s = ui.view.me.shownToMe;
   document.getElementById('g-shown').innerHTML = s.length ? `<h4>내가 본 남의 카드</h4><div class="shown">${s.map((x, i) =>
-    `<button class="mini" data-act="shown" data-i="${i}">${esc(nameOf(x.fromPid))} · ${esc(x.label)}<span class="small"> (${x.via === 'check' ? '토큰 확인' : '보여 줌'})</span></button>`).join('')}</div>` : '';
+    `<button class="mini" data-act="shown" data-i="${i}">${esc(nameOf(x.fromPid))} · ${esc(x.label)}<span class="small"> (${x.via === 'check' ? '토큰 확인' : x.via === 'given' ? '내가 건넴' : '보여 줌'})</span></button>`).join('')}</div>` : '';
 }
 
 function renderHand() {
@@ -528,7 +535,7 @@ function renderHand() {
   document.getElementById('g-hand').innerHTML = `<div class="hand-label">내 카드 ${d.filter((e) => !e.burned).length}장</div><div class="hand">${d.map((e) => `
     <button class="hcard ${e.burned ? 'burned' : ''} ${e.public ? 'pub' : ''} ${e.mySecret ? 'secret' : ''}" data-act="mycard" data-ref="${e.ref}">
       <img data-card="${esc(e.card.id)}" alt="">
-      <span class="hl">${e.round}R · ${e.link ? '연결' : esc(e.space)}${e.mySecret ? ' · 내 비밀' : ''}${e.burned ? ' · 태움' : e.public ? ' · 공개' : ''}</span>
+      <span class="hl">${e.round}R · ${e.link ? '연결' : esc(SPACE[e.space]?.name || '')}${e.mySecret ? ' · 내 비밀' : ''}${e.burned ? ' · 태움' : e.public ? ' · 공개' : ''}</span>
       <span class="ht">${esc(e.card.text)}</span>
     </button>`).join('')}${d.length ? '' : '<div class="hint">아직 가져온 카드가 없습니다.</div>'}</div>`;
 }
@@ -539,6 +546,7 @@ function renderBanner() {
   el._b = ui.banner;
   el.innerHTML = ui.banner ? `<div class="banner" style="animation-duration:${ui.banner.ms}ms"><div class="bt">${esc(ui.banner.title)}</div><div class="bs">${esc(ui.banner.sub)}</div></div>` : '';
 }
+
 function rulebookPages() {
   const me = ui.view.me; const pages = [];
   for (const s of PUB.commonRules) pages.push({ group: '공통 규칙', title: s.title, body: s.body });
@@ -546,12 +554,11 @@ function rulebookPages() {
   if (me.storybook) for (const s of me.storybook.sections) pages.push({ group: me.storybook.title, title: s.title, body: s.body });
   return pages;
 }
-const ONLINE_GUIDE = `- 라운드마다 차례가 오면 보드에서 공간을 누르고, 그 안의 장소(책상, 창틀 같은 곳)를 고른 뒤, 거기 놓인 카드 뒷면 하나를 골라 '확정하고 가져오기'를 누릅니다. 확정하기 전에는 아무도 모릅니다. 한 차례는 ${PUB.timers.turnSeconds}초이고, 시간이 다 되면 고른 뒷면(없으면 고를 수 있는 것 가운데 무작위)을 자동으로 가져옵니다.
+const ONLINE_GUIDE = `- 라운드마다 차례가 오면 보드에서 공간을 누르고, 그 안의 장소를 고른 뒤, 거기 놓인 카드 뒷면 하나를 골라 '확정하고 가져오기'를 누릅니다. 확정하기 전에는 아무도 모릅니다. 한 차례는 ${PUB.timers.turnSeconds}초이고, 시간이 다 되면 고른 뒷면(없으면 고를 수 있는 것 가운데 무작위)을 자동으로 가져옵니다.
 - 모든 막에서 한 차례에 한 장씩 가져갑니다.
 - 다른 사람에게는 누가 어느 장소에서 카드를 가져갔는지만 보입니다. 카드 내용은 가져간 사람만 봅니다.
 - 내 금지 카드는 내 화면에서만 빨간 뒷면으로 보이고 고를 수 없습니다. 다른 사람 눈에는 평범한 뒷면입니다.
 - 카드에는 누구의 비밀인지 적혀 있지 않습니다. 내 비밀 카드에만 내 화면에서 '내 비밀' 표시가 붙습니다.
-- 아직 열리지 않은 공간이 언제 열리는지는 알려 주지 않습니다. 숨은 기록실이 열리면 열쇠 카드와 그것을 가져간 사람이 모두에게 공개됩니다.
 - 토론 시간에 내 카드를 누르면 모두에게 보여 주기, 한 사람에게 보여 주기, 토큰 쓰기를 할 수 있습니다. 다른 사람 카드를 확인하려면 왼쪽 참가자 목록에서 그 사람을 누릅니다.
 - 마지막 토론이 끝나면 화면 가운데에서 네 사람의 비밀을 한 줄씩 적고 한 사람을 진범으로 체크해 제출합니다. 투표가 끝나면 내 비밀에 대해 남이 적은 한 줄이 나에게 오고, 내가 O/X로 판정합니다. 판정이 끝나면 점수표가 나옵니다.
 - ${PUB.turnOrderNote}
@@ -574,6 +581,7 @@ function renderModal() {
     return;
   }
   if (ui.spotPick) { const h = spotPickHtml(); if (h) { el.innerHTML = h; return; } ui.spotPick = null; }
+  if (ui.swapFor) { const h = swapPickHtml(); if (h) { el.innerHTML = h; hydrateImages(el); return; } ui.swapFor = null; }
   if (ui.card) { el.innerHTML = cardModalHtml(); hydrateImages(el); return; }
   if (ui.player) { el.innerHTML = playerModalHtml(); return; }
   el.innerHTML = '';
@@ -612,6 +620,32 @@ function spotPickHtml() {
   </div></div>`;
 }
 
+const canGive = (e) => !e.burned && !e.public && !e.link && e.space !== 'H';
+const shortText = (t) => (t.length > 34 ? t.slice(0, 34) + '…' : t);
+function swapPickHtml() {
+  const me = ui.view.me; const o = (me.offersIn || []).find((x) => x.id === ui.swapFor); if (!o) return '';
+  const list = me.deck.filter(canGive);
+  return `<div class="modal-bg"><div class="modal playerm"><button class="x" data-act="closeModal">✕</button>
+    <h3>${esc(nameOf(o.fromPid))}에게 내놓을 카드</h3>
+    <div class="small hint">상대가 내놓은 카드: ${esc(o.label)}. 내용은 바꾼 뒤에 보입니다.</div>
+    <div class="pcards">${list.map((e) => { const on = ui.confirmAct === 'swap:' + e.ref; return `<div class="pc"><div class="pcl">${e.round}라운드 · ${esc(placeName(e.space, e.spot))}${e.mySecret ? ' · 내 비밀' : ''}</div><div class="pct">${esc(e.card.text)}</div>
+      <button class="${on ? 'danger' : ''}" data-act="swapYes" data-ref="${e.ref}">${on ? '한 번 더 누르면 맞바꿈' : '이 카드로 맞바꾸기'}</button></div>`; }).join('') || '<div class="hint">내놓을 수 있는 카드가 없습니다.</div>'}</div></div></div>`;
+}
+function dealHtml(e) {
+  const v = ui.view; const me = v.me;
+  if (v.phase !== 'discussion' || e.burned) return '';
+  const tab = (id, text, dis = false) => `<button class="${ui.deal === id ? 'on' : ''}" data-act="deal" data-id="${id}" ${dis ? 'disabled' : ''}>${text}</button>`;
+  const people = (what) => v.players.filter((p) => p.pid !== v.you).map((p) => { const id = `${what}:${p.pid}`; return `<button class="${ui.confirmAct === id ? 'danger' : ''}" data-act="dealTo" data-id="${id}" data-pid="${p.pid}">${esc(nameOf(p.pid))}${ui.confirmAct === id ? ' (한 번 더)' : ''}</button>`; }).join('');
+  let body = '';
+  if (ui.deal === 'give') body = `<div class="show-one">이 카드를 아주 건넬 사람: ${people('give')}</div><div class="small hint">누구에게 건넸는지는 모두가 알고, 내용은 둘만 압니다. 돌려받지 못합니다.</div>`;
+  if (ui.deal === 'swap') body = `<div class="show-one">맞바꾸자고 할 사람: ${people('swap')}</div><div class="small hint">상대가 내놓을 카드를 고르면 바뀝니다. 바뀌기 전에는 서로 내용을 못 봅니다.</div>`;
+  const used = me.combine;
+  if (ui.deal === 'combine') body = used ? '' : `<div class="combine">함께 써 볼 카드(라운드마다 한 번):
+    ${me.deck.filter((x) => x.ref !== e.ref && !x.burned).map((x) => { const id = 'combine:' + x.ref; return `<button class="mini ${ui.confirmAct === id ? 'danger' : ''}" data-act="combine" data-id="${id}" data-ref="${x.ref}">${ui.confirmAct === id ? '한 번 더 누르면 써 보기 · ' : ''}${esc(shortText(x.card.text))}</button>`; }).join('') || '<span class="hint">다른 카드가 없습니다.</span>'}</div>`;
+  return `<div class="deal"><div class="deal-tabs">${tab('give', '건네기', !canGive(e))}${tab('swap', '맞바꾸기', !canGive(e))}${tab('combine', '다른 카드와 함께 써 보기', !!used)}</div>${body}
+    ${used ? `<div class="small ${used.ok ? 'ok' : 'hint'}">이번 라운드에 함께 써 본 결과: ${esc(used.text)}</div>` : ''}</div>`;
+}
+
 function cardModalHtml() {
   const v = ui.view; const me = v.me; const c = ui.card;
   let card, label = '', actions = '';
@@ -632,14 +666,15 @@ function cardModalHtml() {
       actions += `<div class="show-one">한 사람에게만 보여 주기(공짜, 보여 줬다는 사실은 모두에게 보임):
         ${v.players.filter((p) => p.pid !== v.you).map((p) => `<button data-act="showOne" data-pid="${p.pid}">${esc(nameOf(p.pid))}</button>`).join('')}</div>`;
     }
+    actions += dealHtml(e);
     if (live && !ownSecret && !e.public) {
       const from = me.revealFromRound || 7;
       actions += btn('reveal', `토큰 1개로 모두에게 공개(${from}라운드부터)`, 'warn', !(canToken && me.tokensLeft >= 1 && v.round >= from),
         `공개해도 그 자리에서 지는 사람은 없습니다.${!disc ? ' 토론 시간에만.' : v.round < from ? ` ${from}라운드부터.` : ''}`);
     }
-    if (live && !e.public && e.space !== 'H') actions += btn('burn', '토큰 2개로 태우기', 'warn', !canToken || me.tokensLeft < 2, `게임에서 뺍니다. 몇 라운드 어느 공간 카드인지는 모두에게 알려집니다.${disc ? '' : ' 토론 시간에만.'}`);
+    if (live && !e.public) actions += btn('burn', '토큰 2개로 태우기', 'warn', !canToken || me.tokensLeft < 2, `게임에서 뺍니다. 몇 라운드 어느 공간 카드인지는 모두에게 알려집니다.${disc ? '' : ' 토론 시간에만.'}`);
   } else if (c.kind === 'shown') {
-    const s = me.shownToMe[c.i]; card = s.card; label = `${nameOf(s.fromPid)}의 카드 · ${s.label} (${s.via === 'check' ? '토큰으로 확인' : '보여 줌'})`;
+    const s = me.shownToMe[c.i]; card = s.card; label = `${nameOf(s.fromPid)}의 카드 · ${s.label} (${s.via === 'check' ? '토큰으로 확인' : s.via === 'given' ? '내가 건넨 카드' : '보여 줌'})`;
   } else if (c.kind === 'public') {
     card = c.card; label = c.label;
   }
@@ -648,7 +683,7 @@ function cardModalHtml() {
     <button class="x" data-act="closeModal">✕</button>
     <div class="cardbig"><img data-card="${esc(card.id)}" alt=""><div class="ctext">${esc(card.text)}</div></div>
     <div class="cside"><div class="clabel">${esc(label)}</div>
-      ${c.kind === 'mine' && me.deck.find((x) => x.ref === c.ref)?.mySecret ? '<div class="badge red">내 비밀</div>' : ''}${card.tag ? `<div class="badge">${esc(card.tag)}</div>` : ''}
+      ${c.kind === 'mine' && me.deck.find((x) => x.ref === c.ref)?.mySecret ? '<div class="badge red">내 비밀</div>' : ''}
       <div class="cactions">${actions}</div></div>
   </div></div>`;
 }
@@ -666,7 +701,7 @@ function playerModalHtml() {
         ? `<button class="danger" data-act="check" data-ref="${x.ref}">한 번 더 누르면 토큰 1개 사용</button>`
         : `<button data-act="check" data-ref="${x.ref}" ${canCheck ? '' : 'disabled'}>토큰 1개로 확인</button>`) : ''}
     </div>`).join('') || '<div class="hint">아직 카드가 없습니다.</div>'}</div>
-    <p class="hint small">확인은 토론 시간에, 라운드마다 한 번 쓸 수 있습니다. 대조실 카드와 공개된 카드는 확인할 수 없습니다.</p>
+    <p class="hint small">확인은 토론 시간에, 라운드마다 한 번 쓸 수 있습니다. 모두에게 공개된 카드는 확인할 수 없습니다.</p>
   </div></div>`;
 }
 
@@ -678,7 +713,7 @@ function epilogueHtml() {
     const by = {};
     for (const c of ep.cards) (by[c.space] = by[c.space] || []).push(c);
     body = Object.entries(by).map(([sp, cs]) => `<h3>${esc(SPACE[sp]?.name || sp)}</h3><ol class="allcards">${cs.map((c) =>
-      `<li>${c.secretOf ? `<span class="badge red">비밀 · ${esc(CHAR[c.secretOf].name)}</span> ` : ''}${c.tag ? `<span class="badge">${esc(c.tag)}</span> ` : ''}${esc(c.text)}</li>`).join('')}</ol>`).join('');
+      `<li>${c.secretOf ? `<span class="badge red">비밀 · ${esc(CHAR[c.secretOf].name)}</span> ` : ''}${esc(c.text)}</li>`).join('')}</ol>`).join('');
   } else if (ui.epTab === 'votes') {
     body = ep.votes.map((h) => `<h3>${h.stage}차 투표</h3><ul>${h.ballots.map((b) => `<li>${esc(nameOf(b.from))} → ${b.to ? esc(nameOf(b.to)) : '기권'}</li>`).join('')}</ul>`).join('');
   } else {
@@ -693,6 +728,7 @@ function epilogueHtml() {
     <div class="epbody">${body}</div>
   </div></div>`;
 }
+
 document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('[data-act]'); if (!b || b.disabled) return;
   const a = b.dataset.act; const v = ui.view;
@@ -736,10 +772,10 @@ document.addEventListener('click', async (ev) => {
     case 'hostSkip': return act({ type: 'hostSkip' });
     case 'rulebook': ui.rulebook = true; ui.card = null; ui.player = null; return renderModal();
     case 'rbPage': ui.rbPage = Number(b.dataset.i); renderModal(); document.querySelector('.rulebook article')?.scrollTo(0, 0); return;
-    case 'closeModal': ui.rulebook = false; ui.card = null; ui.player = null; ui.epilogue = false; ui.spotPick = null; ui.confirmAct = null; return renderModal();
+    case 'closeModal': ui.rulebook = false; ui.card = null; ui.player = null; ui.epilogue = false; ui.spotPick = null; ui.confirmAct = null; ui.swapFor = null; ui.deal = null; return renderModal();
     case 'spot': {
       const s = v.board.spaces.find((x) => x.id === b.dataset.id);
-      if (!s?.open) return toast('아직 열리지 않은 공간입니다.');
+      if (!s?.open) return toast('1라운드가 시작되면 고를 수 있습니다.');
       if (s.lockedForMe) toast('이 공간에는 내 금지 카드만 남았습니다.');
       const cur = slotPlace(v.me.mySelection);
       ui.spotPick = { space: s.id, spot: cur?.sp === s.id ? cur.spot : (s.spots.length === 1 ? s.spots[0].id : null) };
@@ -753,14 +789,8 @@ document.addEventListener('click', async (ev) => {
       return;
     }
     case 'confirm': { const ok = await act({ type: 'confirm' }); if (ok) { ui.spotPick = null; renderModal(); } return; }
-    case 'mycard': ui.card = { kind: 'mine', ref: b.dataset.ref }; ui.confirmAct = null; return renderModal();
+    case 'mycard': ui.card = { kind: 'mine', ref: b.dataset.ref }; ui.confirmAct = null; ui.deal = null; return renderModal();
     case 'shown': ui.card = { kind: 'shown', i: Number(b.dataset.i) }; return renderModal();
-    case 'pubcard': {
-      const m = v.macguffin;
-      if (b.dataset.src === 'track') { const t = m.track[Number(b.dataset.i)]; ui.card = { kind: 'public', card: t.card, label: `맥거핀 트랙 · ${nameOf(t.byPid)}이(가) ${t.round}라운드에 가져옴` }; }
-      else ui.card = { kind: 'public', card: m.ending, label: '맥거핀 결말 카드' };
-      return renderModal();
-    }
     case 'player': {
       if (b.dataset.pid === v.you) return;
       ui.player = b.dataset.pid; ui.confirmAct = null; return renderModal();
@@ -796,6 +826,33 @@ document.addEventListener('click', async (ev) => {
       await act({ type: 'showOne', ref: ui.card.ref, to: b.dataset.pid }, `${nameOf(b.dataset.pid)}에게 보여 줬습니다.`);
       return;
     }
+    case 'tokenDraw': {
+      if (ui.confirmAct !== 'tokenDraw') { ui.confirmAct = 'tokenDraw'; return renderTurn(); }
+      ui.confirmAct = null; await act({ type: 'tokenDraw' }, '신청했습니다. 모두의 차례가 끝나면 한 장 더 가져옵니다.'); return renderTurn();
+    }
+    case 'deal': ui.deal = ui.deal === b.dataset.id ? null : b.dataset.id; ui.confirmAct = null; return renderModal();
+    case 'dealTo': {
+      if (ui.confirmAct !== b.dataset.id) { ui.confirmAct = b.dataset.id; return renderModal(); }
+      ui.confirmAct = null; const give = b.dataset.id.startsWith('give:');
+      if (await act({ type: give ? 'give' : 'offerSwap', ref: ui.card.ref, to: b.dataset.pid }, give ? `${nameOf(b.dataset.pid)}에게 건넸습니다.` : `${nameOf(b.dataset.pid)}에게 맞바꾸자고 했습니다.`)) { ui.card = null; ui.deal = null; }
+      return renderModal();
+    }
+    case 'combine': {
+      if (ui.confirmAct !== b.dataset.id) { ui.confirmAct = b.dataset.id; return renderModal(); }
+      ui.confirmAct = null;
+      if (await act({ type: 'combine', a: ui.card.ref, b: b.dataset.ref })) toast(ui.view.me.combine?.text || '');
+      return renderModal();
+    }
+    case 'swapPick': ui.swapFor = b.dataset.id; ui.card = null; ui.confirmAct = null; return renderModal();
+    case 'swapYes': {
+      const id = 'swap:' + b.dataset.ref;
+      if (ui.confirmAct !== id) { ui.confirmAct = id; return renderModal(); }
+      ui.confirmAct = null; const offer = ui.swapFor; ui.swapFor = null;
+      await act({ type: 'answerSwap', id: offer, ref: b.dataset.ref }, '맞바꿨습니다.');
+      return renderModal();
+    }
+    case 'swapNo': return act({ type: 'answerSwap', id: b.dataset.id }, '거절했습니다.');
+    case 'swapCancel': return act({ type: 'cancelSwap' });
     case 'voteSel': ui.voteSel = b.dataset.pid; return renderTurn();
     case 'vote': if (ui.voteSel) { const g = { ...ui.guesses }; if (!v.me.isKiller) delete g[ui.voteSel]; await act({ type: 'vote', target: ui.voteSel, guesses: g }); } return;
     case 'judge': await act({ type: 'judge', item: b.dataset.item, value: b.dataset.val === '1' }); return;
@@ -831,9 +888,10 @@ document.addEventListener('change', saveNick);
 document.addEventListener('focusout', saveNick);
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && ui.drawPop) { closeDrawPop(); return; }
-  if (ev.key === 'Escape' && (ui.rulebook || ui.card || ui.player || ui.epilogue || ui.spotPick)) { ui.rulebook = false; ui.card = null; ui.player = null; ui.epilogue = false; ui.spotPick = null; renderModal(); }
+  if (ev.key === 'Escape' && (ui.rulebook || ui.card || ui.player || ui.epilogue || ui.spotPick || ui.swapFor)) { ui.swapFor = null; ui.deal = null; ui.rulebook = false; ui.card = null; ui.player = null; ui.epilogue = false; ui.spotPick = null; renderModal(); }
   if (ev.key === 'Enter' && ev.target.id === 'join-code') document.querySelector('[data-act=join]')?.click();
 });
+
 setInterval(() => {
   document.querySelectorAll('[data-deadline]').forEach((el) => {
     const d = Number(el.dataset.deadline); if (!d) { el.textContent = ''; return; }
@@ -848,5 +906,6 @@ setInterval(() => {
   if (st && ui.gameBuilt && now() >= st && !renderTurn._done?.has(st)) { (renderTurn._done ||= new Set()).add(st); renderTurn(); }
   if (T.maybeTick && ui.view) T.maybeTick(ui.view, now());
 }, 250);
+
 const start = codeFromHash();
 if (start) goRoom(start); else render();
